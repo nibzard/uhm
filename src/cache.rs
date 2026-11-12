@@ -140,6 +140,20 @@ fn key_hash_with_versions(
     blake3::hash(&bytes).to_hex().to_string()
 }
 
+/// Directory entries are discovery hints, not proposal identity. Re-running an
+/// inventory request after adding or deleting files must execute the same command
+/// against the current filesystem rather than ask the model to reinterpret it.
+/// Keep all other context (including cwd, tool capabilities and explicit history).
+pub fn context_hash(context: &serde_json::Value) -> String {
+    let mut stable = context.clone();
+    if let Some(machine) = stable.get_mut("machine").and_then(|v| v.as_object_mut()) {
+        machine.remove("entries");
+    }
+    blake3::hash(&serde_json::to_vec(&stable).expect("context is serializable"))
+        .to_hex()
+        .to_string()
+}
+
 pub fn get(
     cache_dir: &Path,
     enabled: bool,
@@ -239,6 +253,22 @@ mod tests {
             input_hash,
             request,
         )
+    }
+
+    #[test]
+    fn directory_changes_reuse_proposal_but_other_context_still_invalidates() {
+        let original = serde_json::json!({"machine": {
+            "working_directory": "$HOME/dev", "entries": ["a", "b"],
+            "target_shell": "/bin/zsh"
+        }});
+        let mut changed = original.clone();
+        changed["machine"]["entries"] = serde_json::json!(["b"]);
+        assert_eq!(context_hash(&original), context_hash(&changed));
+        changed["machine"]["working_directory"] = serde_json::json!("$HOME/other");
+        assert_ne!(context_hash(&original), context_hash(&changed));
+        changed = original.clone();
+        changed["machine"]["target_shell"] = serde_json::json!("/bin/bash");
+        assert_ne!(context_hash(&original), context_hash(&changed));
     }
 
     #[test]

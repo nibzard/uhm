@@ -132,3 +132,5 @@ CI covers stable Rust on Linux and macOS, Rust 1.89, a static Linux build, the p
 Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md), [AI_POLICY.md](AI_POLICY.md), and [SECURITY.md](SECURITY.md).
 
 MIT. See [LICENSE](LICENSE).
+
+Repeated requests reuse cached proposals for up to 24 hours by default. Directory entry changes do not invalidate a proposal: the cached command runs against the current files each time. Other context, including the working directory, shell, and tool capabilities, remains part of the cache key. Use `--fresh` to regenerate a proposal when you want it to reconsider the current directory contents. Safety checks still run for cached proposals.

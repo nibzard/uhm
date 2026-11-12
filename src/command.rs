@@ -2106,9 +2106,7 @@ fn propose(
     related_run_id: Option<&str>,
 ) -> Result<(ProposedAction, bool, u8, bool), ProposalError> {
     let context_value = serde_json::to_value(snapshot).map_err(|e| e.to_string())?;
-    let context_hash = blake3::hash(serde_json::to_string(&context_value).unwrap().as_bytes())
-        .to_hex()
-        .to_string();
+    let context_hash = cache::context_hash(&context_value);
     let input_hash = blake3::hash(serde_json::to_string(&stdin).unwrap().as_bytes())
         .to_hex()
         .to_string();
