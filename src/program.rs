@@ -789,7 +789,7 @@ pub fn execute(req: Request<'_>) -> std::result::Result<ExecutionResult, String>
         });
     }
     let retained_workspace = if req.retain_workspace {
-        Some(workspace.into_path())
+        Some(workspace.keep())
     } else {
         None
     };
