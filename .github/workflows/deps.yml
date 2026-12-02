@@ -40,8 +40,8 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install cargo-deny
-        # taiki-e/install-action@v2.85.9
-        uses: taiki-e/install-action@91ddec75689c4c78665b598d188dc821c5a43e5c
+        # taiki-e/install-action@v2.90.11
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83
         with:
           tool: cargo-deny@0.20.2
 
