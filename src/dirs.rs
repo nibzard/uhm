@@ -72,6 +72,24 @@ pub fn resolve() -> Result<Paths, String> {
     })
 }
 
+enum Occupant {
+    Absent,
+    Directory,
+    Other,
+}
+
+/// Identify the object at a path with one metadata call. A concurrent
+/// process can create the directory between two calls. Two calls can then
+/// cause a false "not a directory" error. An error from the metadata call
+/// counts as absent: the creation call that follows reports the true cause.
+fn occupant(path: &Path) -> Occupant {
+    match std::fs::metadata(path) {
+        Ok(found) if found.is_dir() => Occupant::Directory,
+        Ok(_) => Occupant::Other,
+        Err(_) => Occupant::Absent,
+    }
+}
+
 pub fn ensure_private_dir(path: &Path) -> Result<(), String> {
     // Record which ancestors are missing before creation so every directory
     // this call creates is durably linked into its parent. Creation by an
@@ -80,14 +98,15 @@ pub fn ensure_private_dir(path: &Path) -> Result<(), String> {
     let mut created = Vec::new();
     let mut current = Some(path);
     while let Some(directory) = current {
-        if directory.is_dir() {
-            break;
-        }
-        if directory.exists() {
-            return Err(format!(
-                "private directory path {} exists and is not a directory",
-                directory.display()
-            ));
+        match occupant(directory) {
+            Occupant::Directory => break,
+            Occupant::Other => {
+                return Err(format!(
+                    "private directory path {} exists and is not a directory",
+                    directory.display()
+                ))
+            }
+            Occupant::Absent => {}
         }
         created.push(directory.to_path_buf());
         current = directory.parent();
@@ -124,14 +143,15 @@ fn sync_created_ancestry(created: &[PathBuf]) -> Result<(), String> {
 /// to what this call creates. Publication into a user-selected directory
 /// uses this so an export never closes a directory the user shares.
 pub fn create_private_new(path: &Path) -> Result<(), String> {
-    if path.is_dir() {
-        return Ok(());
-    }
-    if path.exists() {
-        return Err(format!(
-            "private directory path {} exists and is not a directory",
-            path.display()
-        ));
+    match occupant(path) {
+        Occupant::Directory => return Ok(()),
+        Occupant::Other => {
+            return Err(format!(
+                "private directory path {} exists and is not a directory",
+                path.display()
+            ))
+        }
+        Occupant::Absent => {}
     }
     let mut missing = Vec::new();
     let mut current = path.to_path_buf();
@@ -143,13 +163,25 @@ pub fn create_private_new(path: &Path) -> Result<(), String> {
             .to_path_buf();
     }
     for dir in missing.iter().rev() {
-        std::fs::create_dir(dir)
-            .map_err(|e| format!("create private directory {}: {}", dir.display(), e))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-                .map_err(|e| format!("set private permissions on {}: {}", dir.display(), e))?;
+        match std::fs::create_dir(dir) {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(
+                        |e| format!("set private permissions on {}: {}", dir.display(), e),
+                    )?;
+                }
+            }
+            // Another caller created this level first, so this level keeps its permissions.
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+            Err(error) => {
+                return Err(format!(
+                    "create private directory {}: {}",
+                    dir.display(),
+                    error
+                ))
+            }
         }
     }
     sync_created_ancestry(&missing)
@@ -159,6 +191,7 @@ pub fn create_private_new(path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Arc, Barrier};
 
     #[test]
     fn private_directories_are_mode_700() {
@@ -178,6 +211,70 @@ mod tests {
         match old {
             Some(v) => std::env::set_var(key, v),
             None => std::env::remove_var(key),
+        }
+    }
+
+    #[test]
+    fn a_file_at_the_target_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("occupied");
+        std::fs::write(&path, "not a directory").unwrap();
+        let expected = format!(
+            "private directory path {} exists and is not a directory",
+            path.display()
+        );
+        assert_eq!(ensure_private_dir(&path).unwrap_err(), expected);
+        assert_eq!(create_private_new(&path).unwrap_err(), expected);
+    }
+
+    // Run one call from many threads that all start together. Return what
+    // each caller reports.
+    fn call_together(
+        callers: usize,
+        call: impl Fn() -> Result<(), String> + Send + Sync + 'static,
+    ) -> Vec<Result<(), String>> {
+        let call = Arc::new(call);
+        let start = Arc::new(Barrier::new(callers));
+        let workers: Vec<_> = (0..callers)
+            .map(|_| {
+                let call = call.clone();
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    start.wait();
+                    call()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().expect("a concurrent caller panicked"))
+            .collect()
+    }
+
+    fn errors_from(results: Vec<Result<(), String>>) -> Vec<String> {
+        results
+            .into_iter()
+            .filter_map(|result| result.err())
+            .collect()
+    }
+
+    #[test]
+    fn concurrent_callers_all_create_a_private_directory() {
+        let root = tempfile::tempdir().unwrap();
+        for round in 0..100 {
+            let path = root.path().join(format!("private-{round}"));
+            let errors = errors_from(call_together(16, move || ensure_private_dir(&path)));
+            assert!(errors.is_empty(), "round {round}: {}", errors.join("; "));
+        }
+    }
+
+    #[test]
+    fn concurrent_callers_all_publish_into_one_new_directory() {
+        let root = tempfile::tempdir().unwrap();
+        for round in 0..100 {
+            let path = root.path().join(format!("published-{round}"));
+            let errors = errors_from(call_together(16, move || create_private_new(&path)));
+            assert!(errors.is_empty(), "round {round}: {}", errors.join("; "));
         }
     }
 }
