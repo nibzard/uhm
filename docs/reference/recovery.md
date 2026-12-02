@@ -15,7 +15,7 @@ Recovery schema version 1 covers eligible regular-file outputs committed through
 
 ## Eligibility
 
-Verified capture accepts current-user-owned, single-link regular files on the supported local-filesystem allowlist and within the configured per-file limit. It rejects symlinks, hard links, unsupported types or mounts, ACLs, extended attributes/resource forks, and other metadata it cannot restore faithfully.
+Verified capture accepts current-user-owned, single-link regular files on the supported local-filesystem allowlist and within the configured per-file limit. It rejects symlinks, hard links, unsupported types or mounts, ACLs, extended attributes/resource forks, and other metadata it cannot restore faithfully. One exception applies: on macOS, `com.apple.provenance` does not make a file ineligible. macOS attaches this attribute to all files that terminal applications write, and it attaches it again to each file that `uhm` restores. It does not contain file content. Other attributes, for example `com.apple.quarantine`, still make a file ineligible.
 
 Version 1 restores bytes and Unix permission bits. It does not restore ownership, timestamps, ACLs, extended attributes, sparse layout, or link identity.
 
@@ -65,3 +65,5 @@ Pruning is oldest first, skips active and pinned manifests, and deletes only val
 ## Atomicity
 
 Each supported rename is atomic. A multi-output set is not a filesystem transaction, and another writer can race between the final hash check and rename. Partial commits and interrupted undo are represented explicitly for bounded resumption.
+
+An undo interrupted after its filesystem effect is resumed from evidence, not reported as a conflict: a pending replacement that already equals its retained preimage bytes and mode is synced and marked restored without a rewrite, and a pending created file that is already absent completes its removal. A file that matches the preimage while no undo intent was recorded stays an ordinary conflict, and forced-restore provenance is never converted to verified. Before a created file is quarantined for removal, the manifest records the exact private sibling name it is moved to, so a retry can validate and finish that removal deliberately; nothing outside the recorded linkage is deleted. A pending removal recorded by an older binary carries no linkage: its verified-absent destination is reconciled, and an unlinked orphan sibling from that older flow is left for manual inspection. Recovery items therefore accept one optional, additively defaulted field; binaries older than this change reject manifests that carry it, while current binaries read every earlier schema-version-1 manifest unchanged.
